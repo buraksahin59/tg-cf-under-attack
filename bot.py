@@ -241,7 +241,7 @@ class TelegramBot:
             
             status_messages.append(f"{status_icon} {domain_name}: {status_text}")
         
-        result_message = "📊 Domain Durumları:\n\n" + "\n".join(status_messages)
+        result_message = "📊 Domain Under Attack Durumları:\n\n" + "\n".join(status_messages)
         result_message += "\n\n🔙 Ana menüye dönmek için /menu komutunu kullanın."
         
         keyboard = InlineKeyboardMarkup([
