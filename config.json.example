@@ -1,0 +1,16 @@
+{
+  "domains": [
+    {
+      "name": "example.com",
+      "zone_id": "YOUR_CLOUDFLARE_ZONE_ID",
+      "api_key": "YOUR_CLOUDFLARE_API_KEY",
+      "email": "YOUR_CLOUDFLARE_EMAIL"
+    },
+    {
+      "name": "another-domain.com",
+      "zone_id": "ANOTHER_ZONE_ID",
+      "api_key": "ANOTHER_API_KEY",
+      "email": "ANOTHER_EMAIL"
+    }
+  ]
+}
