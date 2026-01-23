@@ -55,25 +55,27 @@ cp config.json.example config.json
     {
       "name": "example.com",
       "zone_id": "YOUR_CLOUDFLARE_ZONE_ID",
-      "api_key": "YOUR_CLOUDFLARE_API_KEY",
+      "global_api_key": "YOUR_CLOUDFLARE_GLOBAL_API_KEY",
       "email": "YOUR_CLOUDFLARE_EMAIL"
     },
     {
       "name": "another-domain.com",
       "zone_id": "ANOTHER_ZONE_ID",
-      "api_key": "ANOTHER_API_KEY",
+      "global_api_key": "ANOTHER_GLOBAL_API_KEY",
       "email": "ANOTHER_EMAIL"
     }
   ]
 }
 ```
 
+**Not:** Eski yapılandırmalarla uyumluluk için `api_key` alanı da desteklenmektedir, ancak `global_api_key` kullanılması önerilir.
+
 **Cloudflare Bilgilerini Bulma:**
 
 - **Zone ID**: Cloudflare dashboard'da domain'inize gidin, sağ tarafta "Zone ID" görünecektir
-- **API Key**: [Cloudflare API Tokens](https://dash.cloudflare.com/profile/api-tokens) sayfasından oluşturabilirsiniz
-  - "Edit zone DNS" izni yeterlidir
-  - Veya Global API Key kullanabilirsiniz (daha az güvenli)
+- **Global API Key**: [Cloudflare Profile](https://dash.cloudflare.com/profile/api-tokens) sayfasına gidin, "API Keys" bölümünde "Global API Key" değerini kopyalayın
+  - Global API Key tüm Cloudflare hesabınıza tam erişim sağlar, bu yüzden güvenli tutun
+  - Alternatif olarak API Token kullanmak isterseniz, kodda değişiklik yapmanız gerekir
 - **Email**: Cloudflare hesabınızın e-posta adresi
 
 ## Kullanım
@@ -115,9 +117,9 @@ tg-cf-under-attack/
 ## Güvenlik Notları
 
 - `config.json` ve `.env` dosyalarını asla Git'e commit etmeyin (`.gitignore` içinde)
-- API key'lerinizi güvenli tutun
+- Global API Key'lerinizi güvenli tutun - bunlar tüm Cloudflare hesabınıza tam erişim sağlar
 - Bot token'ınızı kimseyle paylaşmayın
-- Mümkünse Cloudflare API Token kullanın (Global API Key yerine)
+- Bu bot Global API Key kullanır. Daha güvenli bir yaklaşım için API Token kullanımına geçiş yapılabilir (kod değişikliği gerekir)
 
 ## Sorun Giderme
 

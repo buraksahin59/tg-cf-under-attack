@@ -11,22 +11,23 @@ from datetime import datetime
 class CloudflareAPI:
     """Handles Cloudflare API operations for domain management"""
     
-    def __init__(self, zone_id: str, api_key: str, email: str):
+    def __init__(self, zone_id: str, global_api_key: str, email: str):
         """
-        Initialize Cloudflare API client
+        Initialize Cloudflare API client using Global API Key authentication
         
         Args:
             zone_id: Cloudflare Zone ID
-            api_key: Cloudflare API Key
+            global_api_key: Cloudflare Global API Key (from https://dash.cloudflare.com/profile/api-tokens)
             email: Cloudflare account email
         """
         self.zone_id = zone_id
-        self.api_key = api_key
+        self.global_api_key = global_api_key
         self.email = email
         self.base_url = "https://api.cloudflare.com/client/v4"
+        # Global API Key authentication uses X-Auth-Email and X-Auth-Key headers
         self.headers = {
             "X-Auth-Email": email,
-            "X-Auth-Key": api_key,
+            "X-Auth-Key": global_api_key,
             "Content-Type": "application/json"
         }
     
@@ -50,7 +51,7 @@ class CloudflareAPI:
                     "data": {
                         "zone_id": self.zone_id,
                         "email": self.email,
-                        "api_key_length": len(self.api_key) if self.api_key else 0,
+                        "api_key_length": len(self.global_api_key) if self.global_api_key else 0,
                         "url": f"{self.base_url}/zones/{self.zone_id}/settings/security_level"
                     },
                     "timestamp": int(datetime.now().timestamp() * 1000)

@@ -134,9 +134,11 @@ class TelegramBot:
             return
         
         # Get current status
+        # Support both 'api_key' and 'global_api_key' for backward compatibility
+        global_api_key = domain_config.get("global_api_key") or domain_config.get("api_key")
         cf_api = CloudflareAPI(
             zone_id=domain_config["zone_id"],
-            api_key=domain_config["api_key"],
+            global_api_key=global_api_key,
             email=domain_config["email"]
         )
         
@@ -169,9 +171,11 @@ class TelegramBot:
         await query.edit_message_text(f"⏳ {domain_name} için Under Attack modu {action_text}...")
         
         # Perform API call
+        # Support both 'api_key' and 'global_api_key' for backward compatibility
+        global_api_key = domain_config.get("global_api_key") or domain_config.get("api_key")
         cf_api = CloudflareAPI(
             zone_id=domain_config["zone_id"],
-            api_key=domain_config["api_key"],
+            global_api_key=global_api_key,
             email=domain_config["email"]
         )
         
@@ -218,9 +222,11 @@ class TelegramBot:
         
         for domain in self.domains:
             domain_name = domain.get("name", "Unknown")
+            # Support both 'api_key' and 'global_api_key' for backward compatibility
+            global_api_key = domain.get("global_api_key") or domain.get("api_key")
             cf_api = CloudflareAPI(
                 zone_id=domain["zone_id"],
-                api_key=domain["api_key"],
+                global_api_key=global_api_key,
                 email=domain["email"]
             )
             
