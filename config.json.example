@@ -1,4 +1,5 @@
 {
+  "telegram_chat_id": "YOUR_TELEGRAM_CHAT_ID",
   "domains": [
     {
       "name": "example.com",

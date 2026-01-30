@@ -8,6 +8,8 @@ Telegram bot ile Cloudflare alan adlarınızın Under Attack modunu yönetin.
 - ✅ Under Attack Mode açma/kapama
 - 🔍 Tüm domainlerin anlık durumunu kontrol etme
 - 🔐 Her domain için ayrı Cloudflare API key desteği
+- ⏰ Under Attack modu açıldığında otomatik olarak 2 saat sonra kapatma
+- 📱 Otomatik kapatma işlemi sonrası Telegram bildirimi
 
 ## Kurulum
 
@@ -31,13 +33,20 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-`.env` dosyasına Telegram bot token'ınızı ekleyin:
+`.env` dosyasına Telegram bot token'ınızı ve otomatik kapatma süresini ekleyin:
 
 ```
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token_here
+AUTO_DISABLE_MINUTES=120
 ```
 
-Telegram bot token almak için [@BotFather](https://t.me/BotFather) ile konuşun.
+**Ortam Değişkenleri:**
+
+- `TELEGRAM_BOT_TOKEN`: Telegram bot token'ınız (zorunlu)
+  - Telegram bot token almak için [@BotFather](https://t.me/BotFather) ile konuşun
+- `AUTO_DISABLE_MINUTES`: Under Attack modunun otomatik kapatılma süresi (dakika cinsinden, opsiyonel)
+  - Varsayılan değer: `120` (2 saat)
+  - Örnek: `60` (1 saat), `180` (3 saat), `30` (30 dakika)
 
 #### 3.2. Domain Yapılandırması
 
@@ -51,6 +60,7 @@ cp config.json.example config.json
 
 ```json
 {
+  "telegram_chat_id": "YOUR_TELEGRAM_CHAT_ID",
   "domains": [
     {
       "name": "example.com",
@@ -67,6 +77,25 @@ cp config.json.example config.json
   ]
 }
 ```
+
+**Telegram Chat ID Nasıl Bulunur:**
+
+Telegram chat ID'nizi bulmak için birkaç yöntem var:
+
+1. **Bot ile Chat ID Öğrenme:**
+   - Botunuzu Telegram'da bulun ve bir mesaj gönderin
+   - Tarayıcınızda şu URL'yi açın: `https://api.telegram.org/bot<BOT_TOKEN>/getUpdates`
+   - `<BOT_TOKEN>` yerine bot token'ınızı yazın
+   - Gelen JSON yanıtında `"chat":{"id":...}` değerini bulun
+
+2. **Grup Chat ID için:**
+   - Botunuzu gruba ekleyin
+   - Gruba bir mesaj gönderin
+   - Yukarıdaki yöntemle chat ID'yi öğrenebilirsiniz
+   - Grup chat ID'leri genellikle negatif sayılardır (örn: `-1001234567890`)
+
+3. **Alternatif Yöntem:**
+   - [@userinfobot](https://t.me/userinfobot) gibi botları kullanarak chat ID'nizi öğrenebilirsiniz
 
 **Not:** Eski yapılandırmalarla uyumluluk için `api_key` alanı da desteklenmektedir, ancak `global_api_key` kullanılması önerilir.
 
@@ -93,6 +122,12 @@ python bot.py
 3. Yönetmek istediğiniz domain'i seçin
 4. "Under Attack Mode ON" veya "Under Attack Mode OFF" butonlarına tıklayın
 5. `/status` komutu ile tüm domainlerin durumunu kontrol edin
+
+**Otomatik Kapatma Özelliği:**
+
+Under Attack modu açıldığında, sistem otomatik olarak belirlenen süre sonunda (varsayılan: 2 saat / 120 dakika) modu kapatacak bir görev oluşturur. Bu görev tamamlandığında, yapılandırılmış Telegram chat ID'ye bir bildirim mesajı gönderilir. Under Attack modu manuel olarak kapatılırsa, otomatik kapatma görevi iptal edilir.
+
+Otomatik kapatma süresini `.env` dosyasındaki `AUTO_DISABLE_MINUTES` değişkeni ile dakika cinsinden ayarlayabilirsiniz. Eğer bu değişken tanımlanmazsa, varsayılan olarak 120 dakika (2 saat) kullanılır.
 
 ### Komutlar
 

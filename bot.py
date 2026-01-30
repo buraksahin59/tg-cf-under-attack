@@ -3,7 +3,9 @@ Telegram bot for managing Cloudflare Under Attack mode
 """
 import json
 import logging
-from typing import Dict, List
+import os
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
@@ -13,6 +15,8 @@ from telegram.ext import (
     MessageHandler,
     filters
 )
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.date import DateTrigger
 from cloudflare_api import CloudflareAPI, load_domains_config
 
 # Configure logging
@@ -37,9 +41,29 @@ class TelegramBot:
         self.token = token
         self.config = load_domains_config(config_path)
         self.domains = self.config.get("domains", [])
+        self.telegram_chat_id = self.config.get("telegram_chat_id")
+        
+        # Get auto-disable minutes from environment variable (default: 120 minutes = 2 hours)
+        auto_disable_minutes = os.getenv("AUTO_DISABLE_MINUTES", "120")
+        try:
+            self.auto_disable_minutes = int(auto_disable_minutes)
+            if self.auto_disable_minutes <= 0:
+                logger.warning(f"Invalid AUTO_DISABLE_MINUTES value: {auto_disable_minutes}, using default 120 minutes")
+                self.auto_disable_minutes = 120
+        except ValueError:
+            logger.warning(f"Invalid AUTO_DISABLE_MINUTES value: {auto_disable_minutes}, using default 120 minutes")
+            self.auto_disable_minutes = 120
+        
+        logger.info(f"Auto-disable timeout set to {self.auto_disable_minutes} minutes")
+        
+        # Initialize scheduler for auto-disable jobs
+        # Scheduler will use the same event loop as the Telegram bot
+        self.scheduler = AsyncIOScheduler()
+        self.active_jobs: Dict[str, str] = {}  # domain_name -> job_id mapping
         
         # Create application
         self.application = Application.builder().token(token).build()
+        self.bot = None  # Will be set when application starts
         
         # Register handlers
         self.application.add_handler(CommandHandler("start", self.start_command))
@@ -183,11 +207,29 @@ class TelegramBot:
         
         if success:
             status_text = "✅ AÇIK" if enable else "❌ KAPALI"
+            
+            # If enabling, schedule auto-disable job
+            if enable:
+                self.schedule_auto_disable(domain_name, domain_config)
+            # If disabling, cancel any existing auto-disable job
+            else:
+                self.cancel_auto_disable_job(domain_name)
+            
             message = (
                 f"✅ İşlem başarılı!\n\n"
                 f"🌐 Domain: {domain_name}\n"
                 f"📊 Yeni Durum: {status_text}"
             )
+            if enable:
+                hours = self.auto_disable_minutes // 60
+                minutes = self.auto_disable_minutes % 60
+                if hours > 0 and minutes > 0:
+                    time_str = f"{hours} saat {minutes} dakika"
+                elif hours > 0:
+                    time_str = f"{hours} saat"
+                else:
+                    time_str = f"{minutes} dakika"
+                message += f"\n\n⏰ Under Attack modu {time_str} sonra otomatik olarak kapatılacak."
         else:
             message = (
                 f"❌ İşlem başarısız!\n\n"
@@ -253,10 +295,149 @@ class TelegramBot:
         else:
             await message.reply_text(result_message, reply_markup=keyboard)
     
+    def schedule_auto_disable(self, domain_name: str, domain_config: Dict):
+        """
+        Schedule auto-disable job for Under Attack mode after configured minutes
+        
+        Args:
+            domain_name: Domain name
+            domain_config: Domain configuration dictionary
+        """
+        # Cancel existing job if any
+        self.cancel_auto_disable_job(domain_name)
+        
+        # Calculate execution time (configured minutes from now)
+        execution_time = datetime.now() + timedelta(minutes=self.auto_disable_minutes)
+        
+        # Create job ID
+        job_id = f"auto_disable_{domain_name}_{int(datetime.now().timestamp())}"
+        
+        # Schedule the job with application context
+        self.scheduler.add_job(
+            self._run_auto_disable_with_context,
+            trigger=DateTrigger(run_date=execution_time),
+            id=job_id,
+            args=[domain_name, domain_config],
+            replace_existing=True
+        )
+        
+        # Store job ID
+        self.active_jobs[domain_name] = job_id
+        
+        logger.info(f"Scheduled auto-disable job for {domain_name} at {execution_time}")
+    
+    def cancel_auto_disable_job(self, domain_name: str):
+        """
+        Cancel auto-disable job for a domain
+        
+        Args:
+            domain_name: Domain name
+        """
+        if domain_name in self.active_jobs:
+            job_id = self.active_jobs[domain_name]
+            try:
+                self.scheduler.remove_job(job_id)
+                logger.info(f"Cancelled auto-disable job for {domain_name}")
+            except Exception as e:
+                logger.warning(f"Failed to cancel job {job_id}: {e}")
+            finally:
+                del self.active_jobs[domain_name]
+    
+    async def _run_auto_disable_with_context(self, domain_name: str, domain_config: Dict):
+        """
+        Wrapper to run auto_disable_under_attack
+        
+        Args:
+            domain_name: Domain name
+            domain_config: Domain configuration dictionary
+        """
+        await self.auto_disable_under_attack(domain_name, domain_config)
+    
+    async def auto_disable_under_attack(self, domain_name: str, domain_config: Dict):
+        """
+        Automatically disable Under Attack mode and send notification
+        
+        Args:
+            domain_name: Domain name
+            domain_config: Domain configuration dictionary
+        """
+        logger.info(f"Auto-disabling Under Attack mode for {domain_name}")
+        
+        # Create Cloudflare API client
+        global_api_key = domain_config.get("global_api_key") or domain_config.get("api_key")
+        cf_api = CloudflareAPI(
+            zone_id=domain_config["zone_id"],
+            global_api_key=global_api_key,
+            email=domain_config["email"]
+        )
+        
+        # Disable Under Attack mode
+        success, error = cf_api.set_under_attack_mode(False)
+        
+        # Remove job from active jobs
+        if domain_name in self.active_jobs:
+            del self.active_jobs[domain_name]
+        
+        # Send notification to Telegram
+        if self.telegram_chat_id:
+            try:
+                if success:
+                    hours = self.auto_disable_minutes // 60
+                    minutes = self.auto_disable_minutes % 60
+                    if hours > 0 and minutes > 0:
+                        time_str = f"{hours} saat {minutes} dakika"
+                    elif hours > 0:
+                        time_str = f"{hours} saat"
+                    else:
+                        time_str = f"{minutes} dakika"
+                    
+                    notification_message = (
+                        f"✅ Under Attack Modu Otomatik Kapatıldı\n\n"
+                        f"🌐 Domain: {domain_name}\n"
+                        f"⏰ Zaman: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+                        f"Under Attack modu {time_str} süre sonunda otomatik olarak pasif hale getirildi."
+                    )
+                else:
+                    notification_message = (
+                        f"⚠️ Under Attack Modu Kapatılamadı\n\n"
+                        f"🌐 Domain: {domain_name}\n"
+                        f"⏰ Zaman: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                        f"❌ Hata: {error}\n\n"
+                        f"Lütfen manuel olarak kontrol edin."
+                    )
+                
+                # Send message using application's bot instance
+                await self.application.bot.send_message(
+                    chat_id=self.telegram_chat_id,
+                    text=notification_message
+                )
+                logger.info(f"Notification sent to Telegram for {domain_name}")
+            except Exception as e:
+                logger.error(f"Failed to send Telegram notification: {e}")
+        else:
+            logger.warning("Telegram chat ID not configured, notification not sent")
+    
     def run(self):
         """Start the bot"""
         logger.info("Bot starting...")
-        self.application.run_polling(allowed_updates=Update.ALL_TYPES)
+        
+        # Start scheduler when application starts
+        async def post_init(app: Application):
+            if not self.scheduler.running:
+                self.scheduler.start()
+                logger.info("Scheduler started for auto-disable jobs")
+        
+        self.application.post_init = post_init
+        
+        try:
+            self.application.run_polling(allowed_updates=Update.ALL_TYPES)
+        except KeyboardInterrupt:
+            logger.info("Bot stopping...")
+        finally:
+            # Shutdown scheduler gracefully
+            if self.scheduler.running:
+                self.scheduler.shutdown(wait=True)
+                logger.info("Scheduler stopped")
 
 
 def main():
