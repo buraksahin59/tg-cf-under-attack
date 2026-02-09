@@ -141,6 +141,7 @@ Otomatik kapatma süresini `.env` dosyasındaki `AUTO_DISABLE_MINUTES` değişke
 - `/start` - Botu başlat ve hoş geldin mesajını göster
 - `/menu` - Domain listesini göster
 - `/status` - Tüm domainlerin Under Attack durumunu kontrol et
+- `/debug` - Rulesets bilgilerini göster (sorun giderme için)
 
 ## Proje Yapısı
 

@@ -69,6 +69,7 @@ class TelegramBot:
         self.application.add_handler(CommandHandler("start", self.start_command))
         self.application.add_handler(CommandHandler("menu", self.show_domains_menu))
         self.application.add_handler(CommandHandler("status", self.check_all_status))
+        self.application.add_handler(CommandHandler("debug", self.debug_rulesets))
         self.application.add_handler(CallbackQueryHandler(self.handle_callback))
     
     def create_domains_keyboard(self) -> InlineKeyboardMarkup:
@@ -104,7 +105,8 @@ class TelegramBot:
             "Bu bot ile Cloudflare alan adlarınızın Under Attack modunu yönetebilirsiniz.\n\n"
             "Komutlar:\n"
             "/menu - Domain listesini göster\n"
-            "/status - Tüm domainlerin durumunu kontrol et\n\n"
+            "/status - Tüm domainlerin durumunu kontrol et\n"
+            "/debug - Rulesets bilgilerini göster (sorun giderme)\n\n"
             "Başlamak için /menu komutunu kullanın."
         )
         await update.message.reply_text(welcome_message)
@@ -257,6 +259,33 @@ class TelegramBot:
         await update.message.reply_text("⏳ Tüm domainlerin durumu kontrol ediliyor...")
         await self._check_all_status(update.message)
     
+    async def debug_rulesets(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Debug command to show available rulesets for all domains"""
+        if not self.domains:
+            await update.message.reply_text("❌ Yapılandırma dosyasında domain bulunamadı.")
+            return
+        
+        await update.message.reply_text("🔍 Rulesets bilgileri alınıyor...")
+        
+        for domain in self.domains:
+            domain_name = domain.get("name", "Unknown")
+            global_api_key = domain.get("global_api_key") or domain.get("api_key")
+            
+            cf_api = CloudflareAPI(
+                zone_id=domain["zone_id"],
+                global_api_key=global_api_key,
+                email=domain["email"]
+            )
+            
+            info, error = cf_api.get_available_rulesets_info()
+            
+            if error:
+                message = f"❌ {domain_name}\nHata: {error}"
+            else:
+                message = f"🌐 {domain_name}\n\n{info}"
+            
+            await update.message.reply_text(message)
+    
     async def check_all_status_callback(self, query):
         """Check status of all domains via callback"""
         await query.edit_message_text("⏳ Tüm domainlerin durumu kontrol ediliyor...")
@@ -360,7 +389,8 @@ class TelegramBot:
         }
         
         # Create message with rules list
-        message_parts = [f"🛡️ Custom Rules - {domain_name}\n"]
+        rule_type = "Legacy Firewall Rules" if ruleset_id == "legacy" else "Custom Rules"
+        message_parts = [f"🛡️ {rule_type} - {domain_name}\n"]
         keyboard_buttons = []
         
         for idx, rule in enumerate(rules):

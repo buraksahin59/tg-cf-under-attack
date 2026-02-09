@@ -279,7 +279,7 @@ class CloudflareAPI:
             Tuple of (rules: Optional[list], ruleset_id: Optional[str], error_message: Optional[str])
         """
         try:
-            # First, get all rulesets for the zone
+            # First, try to get zone-level rulesets
             url = f"{self.base_url}/zones/{self.zone_id}/rulesets"
             response = requests.get(url, headers=self.headers, timeout=10)
             
@@ -298,17 +298,43 @@ class CloudflareAPI:
             if not data.get("success"):
                 return (None, None, "Failed to get rulesets")
             
-            # Find the custom firewall ruleset (phase: http_request_firewall_custom)
+            # Get all rulesets to find the right one
             rulesets = data.get("result", [])
-            custom_ruleset = None
             
-            for ruleset in rulesets:
-                if ruleset.get("phase") == "http_request_firewall_custom":
-                    custom_ruleset = ruleset
+            # Log available phases for debugging
+            import logging
+            logger = logging.getLogger(__name__)
+            available_phases = [r.get("phase") for r in rulesets if r.get("phase")]
+            logger.info(f"Available ruleset phases: {available_phases}")
+            
+            # Try different phases that might contain custom rules
+            # Priority order: custom rules, firewall, rate limiting
+            target_phases = [
+                "http_request_firewall_custom",
+                "http_ratelimit",
+                "http_request_firewall_managed",
+                "http_request_main",
+                "http_request_late_transform",
+                "http_request_dynamic_redirect"
+            ]
+            
+            custom_ruleset = None
+            for phase in target_phases:
+                for ruleset in rulesets:
+                    if ruleset.get("phase") == phase:
+                        # Check if this ruleset has any rules
+                        rules = ruleset.get("rules", [])
+                        if rules:
+                            logger.info(f"Found ruleset with phase: {phase}, rules count: {len(rules)}")
+                            custom_ruleset = ruleset
+                            break
+                if custom_ruleset:
                     break
             
+            # If still no ruleset found, try the old Firewall Rules API
             if not custom_ruleset:
-                return ([], None, None)  # No custom rules configured
+                logger.info("No rulesets found, trying legacy Firewall Rules API")
+                return self._get_legacy_firewall_rules()
             
             ruleset_id = custom_ruleset.get("id")
             rules = custom_ruleset.get("rules", [])
@@ -318,12 +344,64 @@ class CloudflareAPI:
         except requests.exceptions.RequestException as e:
             return (None, None, f"Request error: {str(e)}")
     
+    def _get_legacy_firewall_rules(self) -> Tuple[Optional[list], Optional[str], Optional[str]]:
+        """
+        Get legacy Firewall Rules (deprecated but still in use)
+        
+        Returns:
+            Tuple of (rules: Optional[list], ruleset_id: Optional[str], error_message: Optional[str])
+        """
+        try:
+            import logging
+            logger = logging.getLogger(__name__)
+            
+            url = f"{self.base_url}/zones/{self.zone_id}/firewall/rules"
+            response = requests.get(url, headers=self.headers, timeout=10)
+            
+            logger.info(f"Legacy Firewall Rules API response status: {response.status_code}")
+            
+            if response.status_code != 200:
+                error_msg = f"API Error: {response.status_code}"
+                try:
+                    error_data = response.json()
+                    if error_data.get("errors"):
+                        error_details = error_data["errors"][0]
+                        error_msg = f"API Error {response.status_code}: {error_details.get('message', 'Unknown error')}"
+                except:
+                    pass
+                return (None, None, error_msg)
+            
+            data = response.json()
+            if not data.get("success"):
+                return (None, None, "Failed to get legacy firewall rules")
+            
+            rules = data.get("result", [])
+            logger.info(f"Found {len(rules)} legacy firewall rules")
+            
+            # Convert legacy rules to new format for compatibility
+            converted_rules = []
+            for rule in rules:
+                converted_rule = {
+                    "id": rule.get("id"),
+                    "description": rule.get("description", "No description"),
+                    "enabled": rule.get("paused", True) == False,  # paused is opposite of enabled
+                    "action": rule.get("action", "block"),
+                    "filter": rule.get("filter", {})
+                }
+                converted_rules.append(converted_rule)
+            
+            # For legacy rules, we use "legacy" as ruleset_id
+            return (converted_rules, "legacy", None)
+            
+        except requests.exceptions.RequestException as e:
+            return (None, None, f"Request error: {str(e)}")
+    
     def toggle_custom_rule(self, ruleset_id: str, rule_id: str, enable: bool) -> Tuple[bool, Optional[str]]:
         """
         Enable or disable a specific custom rule
         
         Args:
-            ruleset_id: The ruleset ID containing the rule
+            ruleset_id: The ruleset ID containing the rule (or "legacy" for old Firewall Rules)
             rule_id: The rule ID to toggle
             enable: True to enable, False to disable
             
@@ -331,6 +409,11 @@ class CloudflareAPI:
             Tuple of (success: bool, error_message: Optional[str])
         """
         try:
+            # Check if this is a legacy firewall rule
+            if ruleset_id == "legacy":
+                return self._toggle_legacy_firewall_rule(rule_id, enable)
+            
+            # New ruleset-based rules
             # First, get the complete ruleset
             url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}"
             response = requests.get(url, headers=self.headers, timeout=10)
@@ -389,6 +472,54 @@ class CloudflareAPI:
         except requests.exceptions.RequestException as e:
             return (False, f"Request error: {str(e)}")
     
+    def _toggle_legacy_firewall_rule(self, rule_id: str, enable: bool) -> Tuple[bool, Optional[str]]:
+        """
+        Toggle legacy Firewall Rule (paused status)
+        
+        Args:
+            rule_id: The rule ID to toggle
+            enable: True to enable (unpause), False to disable (pause)
+            
+        Returns:
+            Tuple of (success: bool, error_message: Optional[str])
+        """
+        try:
+            import logging
+            logger = logging.getLogger(__name__)
+            
+            url = f"{self.base_url}/zones/{self.zone_id}/firewall/rules/{rule_id}"
+            
+            # In legacy API, "paused" is the opposite of "enabled"
+            payload = {
+                "paused": not enable
+            }
+            
+            logger.info(f"Updating legacy firewall rule {rule_id} with paused={not enable}")
+            
+            response = requests.patch(url, headers=self.headers, json=payload, timeout=10)
+            
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("success"):
+                    return (True, None)
+                else:
+                    errors = data.get("errors", [])
+                    error_msg = errors[0].get("message", "Unknown error") if errors else "Failed to update"
+                    return (False, error_msg)
+            else:
+                error_msg = f"API Error: {response.status_code}"
+                try:
+                    error_data = response.json()
+                    if error_data.get("errors"):
+                        error_details = error_data["errors"][0]
+                        error_msg = f"{error_details.get('message', 'Unknown error')}"
+                except:
+                    pass
+                return (False, error_msg)
+                
+        except requests.exceptions.RequestException as e:
+            return (False, f"Request error: {str(e)}")
+    
     def get_firewall_events_last_24h(self, rule_id: str) -> Tuple[Optional[int], Optional[str]]:
         """
         Get the number of firewall events in the last 24 hours for a specific rule
@@ -406,12 +537,40 @@ class CloudflareAPI:
             end_time = datetime.utcnow()
             start_time = end_time - timedelta(hours=24)
             
-            # Format dates in ISO 8601 format
+            # Try REST API first (simpler and more widely available)
+            rest_url = f"{self.base_url}/zones/{self.zone_id}/firewall/events"
+            params = {
+                "since": start_time.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                "until": end_time.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                "per_page": 1,
+                "page": 1
+            }
+            
+            # Add rule_id filter if available
+            # Note: The REST API might not support filtering by rule_id directly
+            
+            try:
+                response = requests.get(rest_url, headers=self.headers, params=params, timeout=10)
+                
+                if response.status_code == 200:
+                    data = response.json()
+                    if data.get("success"):
+                        # Get total count from result_info
+                        result_info = data.get("result_info", {})
+                        total_count = result_info.get("total_count", 0)
+                        
+                        # This gives us total events, not per-rule
+                        # For per-rule count, we'd need GraphQL or iterate through all events
+                        # For now, return None to indicate we can't get per-rule stats via REST
+                        pass
+            except:
+                pass
+            
+            # Try GraphQL API for per-rule analytics
+            graphql_url = "https://api.cloudflare.com/client/v4/graphql"
+            
             since = start_time.strftime('%Y-%m-%dT%H:%M:%SZ')
             until = end_time.strftime('%Y-%m-%dT%H:%M:%SZ')
-            
-            # Use GraphQL API for analytics
-            graphql_url = "https://api.cloudflare.com/client/v4/graphql"
             
             query = """
             query GetFirewallEvents($zoneTag: string, $since: string, $until: string, $ruleId: string) {
@@ -467,6 +626,62 @@ class CloudflareAPI:
         except Exception as e:
             # Return None instead of error for analytics (it's optional)
             return (None, None)
+
+
+    def get_available_rulesets_info(self) -> Tuple[Optional[str], Optional[str]]:
+        """
+        Get diagnostic information about available rulesets
+        
+        Returns:
+            Tuple of (info_message: Optional[str], error_message: Optional[str])
+        """
+        try:
+            url = f"{self.base_url}/zones/{self.zone_id}/rulesets"
+            response = requests.get(url, headers=self.headers, timeout=10)
+            
+            if response.status_code != 200:
+                return (None, f"API Error: {response.status_code}")
+            
+            data = response.json()
+            if not data.get("success"):
+                return (None, "Failed to get rulesets")
+            
+            rulesets = data.get("result", [])
+            
+            info_lines = ["📋 Available Rulesets:\n"]
+            
+            if not rulesets:
+                info_lines.append("No rulesets found via new API.")
+                info_lines.append("\nChecking legacy Firewall Rules...")
+                
+                # Check legacy API
+                legacy_url = f"{self.base_url}/zones/{self.zone_id}/firewall/rules"
+                legacy_response = requests.get(legacy_url, headers=self.headers, timeout=10)
+                
+                if legacy_response.status_code == 200:
+                    legacy_data = legacy_response.json()
+                    if legacy_data.get("success"):
+                        legacy_rules = legacy_data.get("result", [])
+                        info_lines.append(f"✅ Found {len(legacy_rules)} legacy Firewall Rules")
+                    else:
+                        info_lines.append("❌ No legacy Firewall Rules found")
+                else:
+                    info_lines.append(f"❌ Legacy API error: {legacy_response.status_code}")
+            else:
+                for ruleset in rulesets:
+                    phase = ruleset.get("phase", "unknown")
+                    ruleset_id = ruleset.get("id", "")[:8]
+                    name = ruleset.get("name", "unnamed")
+                    rules_count = len(ruleset.get("rules", []))
+                    
+                    info_lines.append(f"• {phase}")
+                    info_lines.append(f"  ID: {ruleset_id}... | Rules: {rules_count}")
+                    info_lines.append(f"  Name: {name}\n")
+            
+            return ("\n".join(info_lines), None)
+            
+        except requests.exceptions.RequestException as e:
+            return (None, f"Request error: {str(e)}")
 
 
 def load_domains_config(config_path: str = "config.json") -> Dict:
