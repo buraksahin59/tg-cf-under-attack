@@ -322,24 +322,40 @@ class CloudflareAPI:
             for phase in target_phases:
                 for ruleset in rulesets:
                     if ruleset.get("phase") == phase:
-                        # Check if this ruleset has any rules
-                        rules = ruleset.get("rules", [])
-                        if rules:
-                            logger.info(f"Found ruleset with phase: {phase}, rules count: {len(rules)}")
-                            custom_ruleset = ruleset
-                            break
+                        custom_ruleset = ruleset
+                        logger.info(f"Found ruleset with phase: {phase}")
+                        break
                 if custom_ruleset:
                     break
             
-            # If still no ruleset found, try the old Firewall Rules API
-            if not custom_ruleset:
-                logger.info("No rulesets found, trying legacy Firewall Rules API")
-                return self._get_legacy_firewall_rules()
+            # If we found a ruleset, get its detailed information
+            if custom_ruleset:
+                ruleset_id = custom_ruleset.get("id")
+                logger.info(f"Fetching detailed rules for ruleset: {ruleset_id}")
+                
+                # Get detailed ruleset information including all rules
+                detail_url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}"
+                detail_response = requests.get(detail_url, headers=self.headers, timeout=10)
+                
+                if detail_response.status_code == 200:
+                    detail_data = detail_response.json()
+                    if detail_data.get("success"):
+                        detailed_ruleset = detail_data.get("result", {})
+                        rules = detailed_ruleset.get("rules", [])
+                        logger.info(f"Found {len(rules)} rules in ruleset {ruleset_id}")
+                        
+                        if rules:
+                            return (rules, ruleset_id, None)
+                        else:
+                            logger.info("Ruleset exists but has no rules, trying legacy API")
+                    else:
+                        logger.warning(f"Failed to get detailed ruleset: {detail_data.get('errors')}")
+                else:
+                    logger.warning(f"Failed to get detailed ruleset: HTTP {detail_response.status_code}")
             
-            ruleset_id = custom_ruleset.get("id")
-            rules = custom_ruleset.get("rules", [])
-            
-            return (rules, ruleset_id, None)
+            # If still no rules found, try the old Firewall Rules API
+            logger.info("No rules found in new API, trying legacy Firewall Rules API")
+            return self._get_legacy_firewall_rules()
             
         except requests.exceptions.RequestException as e:
             return (None, None, f"Request error: {str(e)}")
@@ -409,24 +425,50 @@ class CloudflareAPI:
             Tuple of (success: bool, error_message: Optional[str])
         """
         try:
+            import logging
+            logger = logging.getLogger(__name__)
+            
             # Check if this is a legacy firewall rule
             if ruleset_id == "legacy":
                 return self._toggle_legacy_firewall_rule(rule_id, enable)
             
-            # New ruleset-based rules
-            # First, get the complete ruleset
-            url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}"
-            response = requests.get(url, headers=self.headers, timeout=10)
+            # Try PATCH method first (simpler, updates only one rule)
+            patch_url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}/rules/{rule_id}"
+            patch_payload = {
+                "enabled": enable
+            }
             
-            if response.status_code != 200:
-                return (False, f"Failed to get ruleset: {response.status_code}")
+            logger.info(f"Attempting PATCH to update rule {rule_id} in ruleset {ruleset_id}")
+            patch_response = requests.patch(patch_url, headers=self.headers, json=patch_payload, timeout=10)
             
-            data = response.json()
-            if not data.get("success"):
+            if patch_response.status_code == 200:
+                patch_data = patch_response.json()
+                if patch_data.get("success"):
+                    logger.info(f"Successfully updated rule {rule_id} via PATCH")
+                    return (True, None)
+                else:
+                    errors = patch_data.get("errors", [])
+                    error_msg = errors[0].get("message", "Unknown error") if errors else "Failed to update"
+                    logger.warning(f"PATCH failed with success=false: {error_msg}")
+            else:
+                logger.warning(f"PATCH method failed with status {patch_response.status_code}, trying PUT method")
+            
+            # If PATCH fails, fall back to PUT method (update entire ruleset)
+            logger.info(f"Fetching complete ruleset {ruleset_id} for PUT update")
+            get_url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}"
+            get_response = requests.get(get_url, headers=self.headers, timeout=10)
+            
+            if get_response.status_code != 200:
+                return (False, f"Failed to get ruleset: {get_response.status_code}")
+            
+            get_data = get_response.json()
+            if not get_data.get("success"):
                 return (False, "Failed to get ruleset")
             
-            ruleset = data.get("result", {})
+            ruleset = get_data.get("result", {})
             rules = ruleset.get("rules", [])
+            
+            logger.info(f"Got {len(rules)} rules from ruleset")
             
             # Find and update the specific rule
             rule_found = False
@@ -437,31 +479,39 @@ class CloudflareAPI:
                     rule_found = True
                     # Update the enabled status
                     rule["enabled"] = enable
+                    logger.info(f"Found and updated rule {rule_id}, setting enabled={enable}")
                 updated_rules.append(rule)
             
             if not rule_found:
+                logger.error(f"Rule {rule_id} not found in ruleset")
                 return (False, "Rule not found")
             
-            # Update the ruleset with the modified rules
-            update_url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}"
-            payload = {
+            # Update the ruleset with the modified rules via PUT
+            put_url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}"
+            put_payload = {
                 "rules": updated_rules
             }
             
-            update_response = requests.put(update_url, headers=self.headers, json=payload, timeout=10)
+            logger.info(f"Sending PUT request to update ruleset")
+            put_response = requests.put(put_url, headers=self.headers, json=put_payload, timeout=10)
             
-            if update_response.status_code == 200:
-                update_data = update_response.json()
-                if update_data.get("success"):
+            logger.info(f"PUT response status: {put_response.status_code}")
+            
+            if put_response.status_code == 200:
+                put_data = put_response.json()
+                if put_data.get("success"):
+                    logger.info(f"Successfully updated rule {rule_id} via PUT")
                     return (True, None)
                 else:
-                    errors = update_data.get("errors", [])
+                    errors = put_data.get("errors", [])
                     error_msg = errors[0].get("message", "Unknown error") if errors else "Failed to update"
+                    logger.error(f"PUT failed: {error_msg}, errors: {errors}")
                     return (False, error_msg)
             else:
-                error_msg = f"API Error: {update_response.status_code}"
+                error_msg = f"API Error: {put_response.status_code}"
                 try:
-                    error_data = update_response.json()
+                    error_data = put_response.json()
+                    logger.error(f"PUT error response: {error_data}")
                     if error_data.get("errors"):
                         error_details = error_data["errors"][0]
                         error_msg = f"{error_details.get('message', 'Unknown error')}"
@@ -670,13 +720,26 @@ class CloudflareAPI:
             else:
                 for ruleset in rulesets:
                     phase = ruleset.get("phase", "unknown")
-                    ruleset_id = ruleset.get("id", "")[:8]
+                    ruleset_id = ruleset.get("id", "")
                     name = ruleset.get("name", "unnamed")
-                    rules_count = len(ruleset.get("rules", []))
+                    summary_rules_count = len(ruleset.get("rules", []))
+                    
+                    # Get detailed rule count
+                    detail_url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}"
+                    detail_response = requests.get(detail_url, headers=self.headers, timeout=10)
+                    
+                    actual_rules_count = summary_rules_count
+                    if detail_response.status_code == 200:
+                        detail_data = detail_response.json()
+                        if detail_data.get("success"):
+                            detailed_ruleset = detail_data.get("result", {})
+                            actual_rules_count = len(detailed_ruleset.get("rules", []))
                     
                     info_lines.append(f"• {phase}")
-                    info_lines.append(f"  ID: {ruleset_id}... | Rules: {rules_count}")
-                    info_lines.append(f"  Name: {name}\n")
+                    info_lines.append(f"  ID: {ruleset_id[:8]}...")
+                    info_lines.append(f"  Name: {name}")
+                    info_lines.append(f"  Rules (summary): {summary_rules_count}")
+                    info_lines.append(f"  Rules (actual): {actual_rules_count}\n")
             
             return ("\n".join(info_lines), None)
             
