@@ -92,6 +92,7 @@ class TelegramBot:
                 InlineKeyboardButton("✅ Under Attack Mode ON", callback_data=f"enable_{domain_name}"),
                 InlineKeyboardButton("❌ Under Attack Mode OFF", callback_data=f"disable_{domain_name}")
             ],
+            [InlineKeyboardButton("🛡️ Custom Rules", callback_data=f"custom_rules_{domain_name}")],
             [InlineKeyboardButton("🔙 Geri", callback_data="back_to_domains")]
         ]
         return InlineKeyboardMarkup(keyboard)
@@ -138,6 +139,17 @@ class TelegramBot:
         elif data.startswith("disable_"):
             domain_name = data.replace("disable_", "")
             await self.toggle_under_attack_mode(query, domain_name, enable=False)
+        elif data.startswith("custom_rules_"):
+            domain_name = data.replace("custom_rules_", "")
+            await self.show_custom_rules(query, domain_name, context)
+        elif data.startswith("toggle_rule_"):
+            # Format: toggle_rule_{index}
+            parts = data.replace("toggle_rule_", "")
+            rule_index = int(parts)
+            await self.toggle_custom_rule_by_index(query, context, rule_index)
+        elif data.startswith("back_to_domain_"):
+            domain_name = data.replace("back_to_domain_", "")
+            await self.show_domain_actions(query, domain_name)
     
     async def show_domains_menu_callback(self, query):
         """Show domains menu from callback"""
@@ -294,6 +306,173 @@ class TelegramBot:
             await message.edit_text(result_message, reply_markup=keyboard)
         else:
             await message.reply_text(result_message, reply_markup=keyboard)
+    
+    async def show_custom_rules(self, query, domain_name: str, context: ContextTypes.DEFAULT_TYPE):
+        """Show custom rules list for a domain"""
+        domain_config = next((d for d in self.domains if d.get("name") == domain_name), None)
+        
+        if not domain_config:
+            await query.edit_message_text(f"❌ Domain bulunamadı: {domain_name}")
+            return
+        
+        # Show loading message
+        await query.edit_message_text(f"⏳ {domain_name} için Custom Rules yükleniyor...")
+        
+        # Get custom rules
+        global_api_key = domain_config.get("global_api_key") or domain_config.get("api_key")
+        cf_api = CloudflareAPI(
+            zone_id=domain_config["zone_id"],
+            global_api_key=global_api_key,
+            email=domain_config["email"]
+        )
+        
+        rules, ruleset_id, error = cf_api.get_custom_rules()
+        
+        if error:
+            message = (
+                f"❌ Custom Rules alınamadı\n\n"
+                f"🌐 Domain: {domain_name}\n"
+                f"⚠️ Hata: {error}"
+            )
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Geri", callback_data=f"back_to_domain_{domain_name}")]
+            ])
+            await query.edit_message_text(message, reply_markup=keyboard)
+            return
+        
+        if not rules:
+            message = (
+                f"ℹ️ Custom Rules Bulunamadı\n\n"
+                f"🌐 Domain: {domain_name}\n\n"
+                f"Bu domain için henüz Custom Rule tanımlanmamış."
+            )
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Geri", callback_data=f"back_to_domain_{domain_name}")]
+            ])
+            await query.edit_message_text(message, reply_markup=keyboard)
+            return
+        
+        # Store rules in context for later retrieval
+        context.user_data['custom_rules'] = {
+            'domain_name': domain_name,
+            'ruleset_id': ruleset_id,
+            'rules': rules
+        }
+        
+        # Create message with rules list
+        message_parts = [f"🛡️ Custom Rules - {domain_name}\n"]
+        keyboard_buttons = []
+        
+        for idx, rule in enumerate(rules):
+            rule_id = rule.get("id", "unknown")
+            rule_description = rule.get("description", "No description")
+            is_enabled = rule.get("enabled", False)
+            
+            # Truncate long descriptions
+            if len(rule_description) > 40:
+                rule_description = rule_description[:37] + "..."
+            
+            status_icon = "✅" if is_enabled else "❌"
+            status_text = "Aktif" if is_enabled else "Pasif"
+            
+            # Get events count (optional, might be None)
+            events_count, _ = cf_api.get_firewall_events_last_24h(rule_id)
+            events_text = f" | 📊 {events_count} events" if events_count is not None else ""
+            
+            message_parts.append(f"\n{idx + 1}. {rule_description}")
+            message_parts.append(f"   {status_icon} Durum: {status_text}{events_text}")
+            
+            # Create toggle button
+            toggle_text = "🔴 Pasif Et" if is_enabled else "🟢 Aktif Et"
+            callback_data = f"toggle_rule_{idx}"
+            
+            keyboard_buttons.append([
+                InlineKeyboardButton(f"{idx + 1}. {toggle_text}", callback_data=callback_data)
+            ])
+        
+        message = "\n".join(message_parts)
+        
+        # Add back button
+        keyboard_buttons.append([InlineKeyboardButton("🔙 Geri", callback_data=f"back_to_domain_{domain_name}")])
+        
+        keyboard = InlineKeyboardMarkup(keyboard_buttons)
+        
+        # Split message if too long (Telegram limit is 4096 characters)
+        if len(message) > 4000:
+            message = message[:3997] + "..."
+        
+        await query.edit_message_text(message, reply_markup=keyboard)
+    
+    async def toggle_custom_rule_by_index(self, query, context: ContextTypes.DEFAULT_TYPE, rule_index: int):
+        """Toggle a custom rule by index (enable/disable)"""
+        # Retrieve rules from context
+        rules_data = context.user_data.get('custom_rules')
+        
+        if not rules_data:
+            await query.edit_message_text("❌ Rule bilgisi bulunamadı. Lütfen Custom Rules listesini tekrar yükleyin.")
+            return
+        
+        domain_name = rules_data['domain_name']
+        ruleset_id = rules_data['ruleset_id']
+        rules = rules_data['rules']
+        
+        if rule_index < 0 or rule_index >= len(rules):
+            await query.edit_message_text("❌ Geçersiz rule index.")
+            return
+        
+        rule = rules[rule_index]
+        rule_id = rule.get("id")
+        is_enabled = rule.get("enabled", False)
+        
+        # Determine new status
+        enable = not is_enabled
+        action_text = "aktif ediliyor" if enable else "pasif ediliyor"
+        
+        # Show loading message
+        await query.edit_message_text(f"⏳ Custom Rule {action_text}...")
+        
+        # Get domain config
+        domain_config = next((d for d in self.domains if d.get("name") == domain_name), None)
+        
+        if not domain_config:
+            await query.edit_message_text(f"❌ Domain bulunamadı: {domain_name}")
+            return
+        
+        # Toggle the rule
+        global_api_key = domain_config.get("global_api_key") or domain_config.get("api_key")
+        cf_api = CloudflareAPI(
+            zone_id=domain_config["zone_id"],
+            global_api_key=global_api_key,
+            email=domain_config["email"]
+        )
+        
+        success, error = cf_api.toggle_custom_rule(ruleset_id, rule_id, enable)
+        
+        if success:
+            # Show success message briefly, then reload custom rules list
+            status_text = "✅ Aktif" if enable else "❌ Pasif"
+            await query.edit_message_text(
+                f"✅ İşlem başarılı!\n\n"
+                f"Rule durumu: {status_text}\n\n"
+                f"Custom Rules listesi yenileniyor..."
+            )
+            
+            # Wait a moment before reloading
+            import asyncio
+            await asyncio.sleep(1)
+            
+            # Reload custom rules list
+            await self.show_custom_rules(query, domain_name, context)
+        else:
+            message = (
+                f"❌ İşlem başarısız!\n\n"
+                f"⚠️ Hata: {error}\n\n"
+                f"Lütfen tekrar deneyin."
+            )
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Custom Rules'a Dön", callback_data=f"custom_rules_{domain_name}")]
+            ])
+            await query.edit_message_text(message, reply_markup=keyboard)
     
     def schedule_auto_disable(self, domain_name: str, domain_config: Dict):
         """

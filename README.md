@@ -10,6 +10,10 @@ Telegram bot ile Cloudflare alan adlarınızın Under Attack modunu yönetin.
 - 🔐 Her domain için ayrı Cloudflare API key desteği
 - ⏰ Under Attack modu açıldığında otomatik olarak 2 saat sonra kapatma
 - 📱 Otomatik kapatma işlemi sonrası Telegram bildirimi
+- 🛡️ Custom Rules (WAF) yönetimi
+  - Her domain için Custom Rules listesini görüntüleme
+  - Custom Rules'ları aktif/pasif etme
+  - Her rule için son 24 saatteki event sayısını görüntüleme
 
 ## Kurulum
 
@@ -121,7 +125,10 @@ python bot.py
 2. `/menu` komutu ile domain listesini görüntüleyin
 3. Yönetmek istediğiniz domain'i seçin
 4. "Under Attack Mode ON" veya "Under Attack Mode OFF" butonlarına tıklayın
-5. `/status` komutu ile tüm domainlerin durumunu kontrol edin
+5. "Custom Rules" butonuna tıklayarak domain'e ait Custom Rules'ları görüntüleyin
+   - Her rule için aktiflik durumu ve son 24 saatteki event sayısını görebilirsiniz
+   - Aktif olan rule'ları pasif etmek veya pasif olanları aktif etmek için ilgili butona tıklayın
+6. `/status` komutu ile tüm domainlerin durumunu kontrol edin
 
 **Otomatik Kapatma Özelliği:**
 

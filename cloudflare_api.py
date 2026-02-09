@@ -270,6 +270,203 @@ class CloudflareAPI:
                 
         except requests.exceptions.RequestException as e:
             return (False, f"Request error: {str(e)}")
+    
+    def get_custom_rules(self) -> Tuple[Optional[list], Optional[str], Optional[str]]:
+        """
+        Get WAF Custom Rules (Firewall Rules)
+        
+        Returns:
+            Tuple of (rules: Optional[list], ruleset_id: Optional[str], error_message: Optional[str])
+        """
+        try:
+            # First, get all rulesets for the zone
+            url = f"{self.base_url}/zones/{self.zone_id}/rulesets"
+            response = requests.get(url, headers=self.headers, timeout=10)
+            
+            if response.status_code != 200:
+                error_msg = f"API Error: {response.status_code}"
+                try:
+                    error_data = response.json()
+                    if error_data.get("errors"):
+                        error_details = error_data["errors"][0]
+                        error_msg = f"API Error {response.status_code}: {error_details.get('message', 'Unknown error')}"
+                except:
+                    pass
+                return (None, None, error_msg)
+            
+            data = response.json()
+            if not data.get("success"):
+                return (None, None, "Failed to get rulesets")
+            
+            # Find the custom firewall ruleset (phase: http_request_firewall_custom)
+            rulesets = data.get("result", [])
+            custom_ruleset = None
+            
+            for ruleset in rulesets:
+                if ruleset.get("phase") == "http_request_firewall_custom":
+                    custom_ruleset = ruleset
+                    break
+            
+            if not custom_ruleset:
+                return ([], None, None)  # No custom rules configured
+            
+            ruleset_id = custom_ruleset.get("id")
+            rules = custom_ruleset.get("rules", [])
+            
+            return (rules, ruleset_id, None)
+            
+        except requests.exceptions.RequestException as e:
+            return (None, None, f"Request error: {str(e)}")
+    
+    def toggle_custom_rule(self, ruleset_id: str, rule_id: str, enable: bool) -> Tuple[bool, Optional[str]]:
+        """
+        Enable or disable a specific custom rule
+        
+        Args:
+            ruleset_id: The ruleset ID containing the rule
+            rule_id: The rule ID to toggle
+            enable: True to enable, False to disable
+            
+        Returns:
+            Tuple of (success: bool, error_message: Optional[str])
+        """
+        try:
+            # First, get the complete ruleset
+            url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}"
+            response = requests.get(url, headers=self.headers, timeout=10)
+            
+            if response.status_code != 200:
+                return (False, f"Failed to get ruleset: {response.status_code}")
+            
+            data = response.json()
+            if not data.get("success"):
+                return (False, "Failed to get ruleset")
+            
+            ruleset = data.get("result", {})
+            rules = ruleset.get("rules", [])
+            
+            # Find and update the specific rule
+            rule_found = False
+            updated_rules = []
+            
+            for rule in rules:
+                if rule.get("id") == rule_id:
+                    rule_found = True
+                    # Update the enabled status
+                    rule["enabled"] = enable
+                updated_rules.append(rule)
+            
+            if not rule_found:
+                return (False, "Rule not found")
+            
+            # Update the ruleset with the modified rules
+            update_url = f"{self.base_url}/zones/{self.zone_id}/rulesets/{ruleset_id}"
+            payload = {
+                "rules": updated_rules
+            }
+            
+            update_response = requests.put(update_url, headers=self.headers, json=payload, timeout=10)
+            
+            if update_response.status_code == 200:
+                update_data = update_response.json()
+                if update_data.get("success"):
+                    return (True, None)
+                else:
+                    errors = update_data.get("errors", [])
+                    error_msg = errors[0].get("message", "Unknown error") if errors else "Failed to update"
+                    return (False, error_msg)
+            else:
+                error_msg = f"API Error: {update_response.status_code}"
+                try:
+                    error_data = update_response.json()
+                    if error_data.get("errors"):
+                        error_details = error_data["errors"][0]
+                        error_msg = f"{error_details.get('message', 'Unknown error')}"
+                except:
+                    pass
+                return (False, error_msg)
+                
+        except requests.exceptions.RequestException as e:
+            return (False, f"Request error: {str(e)}")
+    
+    def get_firewall_events_last_24h(self, rule_id: str) -> Tuple[Optional[int], Optional[str]]:
+        """
+        Get the number of firewall events in the last 24 hours for a specific rule
+        
+        Args:
+            rule_id: The rule ID to get events for
+            
+        Returns:
+            Tuple of (event_count: Optional[int], error_message: Optional[str])
+        """
+        try:
+            from datetime import timedelta
+            
+            # Calculate time range (last 24 hours)
+            end_time = datetime.utcnow()
+            start_time = end_time - timedelta(hours=24)
+            
+            # Format dates in ISO 8601 format
+            since = start_time.strftime('%Y-%m-%dT%H:%M:%SZ')
+            until = end_time.strftime('%Y-%m-%dT%H:%M:%SZ')
+            
+            # Use GraphQL API for analytics
+            graphql_url = "https://api.cloudflare.com/client/v4/graphql"
+            
+            query = """
+            query GetFirewallEvents($zoneTag: string, $since: string, $until: string, $ruleId: string) {
+              viewer {
+                zones(filter: {zoneTag: $zoneTag}) {
+                  firewallEventsAdaptive(
+                    filter: {
+                      datetime_geq: $since
+                      datetime_leq: $until
+                      ruleId: $ruleId
+                    }
+                    limit: 1
+                  ) {
+                    count
+                  }
+                }
+              }
+            }
+            """
+            
+            variables = {
+                "zoneTag": self.zone_id,
+                "since": since,
+                "until": until,
+                "ruleId": rule_id
+            }
+            
+            payload = {
+                "query": query,
+                "variables": variables
+            }
+            
+            response = requests.post(graphql_url, headers=self.headers, json=payload, timeout=15)
+            
+            if response.status_code == 200:
+                data = response.json()
+                
+                # Check for GraphQL errors
+                if "errors" in data:
+                    # GraphQL API might not be available for all plans
+                    return (None, None)  # Return None to indicate unavailable
+                
+                try:
+                    count = data["data"]["viewer"]["zones"][0]["firewallEventsAdaptive"][0]["count"]
+                    return (count, None)
+                except (KeyError, IndexError, TypeError):
+                    # Data structure not as expected, likely no events
+                    return (0, None)
+            else:
+                # Analytics might not be available for all plans
+                return (None, None)
+                
+        except Exception as e:
+            # Return None instead of error for analytics (it's optional)
+            return (None, None)
 
 
 def load_domains_config(config_path: str = "config.json") -> Dict:
